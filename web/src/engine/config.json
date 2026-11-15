@@ -1,0 +1,22 @@
+{
+  "roi": {
+    "sizeInHoopWidths": 6,
+    "centerAboveRim": 0.5
+  },
+  "ball": {
+    "minScore": 0.2,
+    "minRatio": 0.25,
+    "maxRatio": 1.1,
+    "staticSec": 1.5,
+    "staticCell": 0.25
+  },
+  "shot": {
+    "aboveMargin": 0.05,
+    "belowDepth": 0.6,
+    "rimTolerance": 0.4,
+    "exitTolerance": 0.6,
+    "maxGapSec": 1.0,
+    "cooldownSec": 1.0,
+    "minAbovePoints": 1
+  }
+}

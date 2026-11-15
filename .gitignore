@@ -1,0 +1,21 @@
+# dependencies and builds
+node_modules/
+web/dist/
+web/public/ort/
+__pycache__/
+*.pyc
+
+# training: footage, datasets and runs are large and personal; keep them out of git
+training/data/*
+!training/data/raw/
+training/data/raw/*
+!training/data/raw/.gitkeep
+training/runs/
+training/exports/
+training/*.pt
+training/*.onnx
+
+# local tooling
+.claude/
+*.local
+.DS_Store

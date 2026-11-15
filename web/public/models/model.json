@@ -1,0 +1,8 @@
+{
+  "version": "placeholder-coco-yolo26n",
+  "file": "model.onnx",
+  "imgsz": 640,
+  "roiImgsz": 320,
+  "dynamic": true,
+  "classes": { "ball": [32], "hoop": [] }
+}
