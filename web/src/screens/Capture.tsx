@@ -44,6 +44,10 @@ function savedCountdown(): number {
 const DRAFT_EVERY_SEC = 2 // how often the session in progress is written to storage
 const HOOP_ASPECT = 0.9 // height of the rim + net box relative to its width
 const TARGET_SAMPLES_PER_SEC = 20 // for uploads: frames analysed per second of video
+// Live: analyse at most this many frames a second. The camera gives 30; skipping
+// some keeps the phone cooler and the page well inside its memory allowance
+// while the video is also being recorded, and 20 is plenty to see a make.
+const LIVE_MAX_PER_SEC = 20
 const MAX_UNSEEN_SEC = 0.35 // for uploads: never let the video run further than this past the last analysed frame
 const LIMITS: Array<{ label: string; sec: number | null }> = [
   { label: 'Free', sec: null },
@@ -346,6 +350,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
 
     let analysing = false
     let frameHandle = 0
+    let lastStart = 0 // when the last analysis began
     let lastWall = performance.now() // when a frame was last analysed
     let lastT = 0 // video time of that frame
     let seenFrames = 0
@@ -354,8 +359,10 @@ export default function Capture({ source, onDone, onCancel }: Props) {
 
     const onFrame = async (mediaTime?: number) => {
       if (run.stopped || analysing) return
-      analysing = true
       const started = performance.now()
+      if (live && started - lastStart < 1000 / LIVE_MAX_PER_SEC - 5) return schedule()
+      analysing = true
+      lastStart = started
       const t = mediaTime ?? now()
       try {
         const res = await runner.process(video, t)

@@ -407,6 +407,27 @@ dd {
   background: #000;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
+  /* no text selection or long-press menus on the camera screen */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* While recording, only the Stop button reacts to touch: no zooming, no
+   scrolling. (Not during setup, where the settings panel has to scroll.) */
+.capture.phase-countdown,
+.capture.phase-running,
+.capture.phase-saving {
+  touch-action: none;
+}
+
+.capture.phase-running .stage,
+.capture.phase-saving .stage {
+  pointer-events: none;
+}
+
+.capture.phase-running .btn.stop {
+  pointer-events: auto;
 }
 
 /* The video area always uses light-on-dark controls, whatever the colour scheme. */

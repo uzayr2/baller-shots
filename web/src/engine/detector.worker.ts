@@ -4,7 +4,7 @@ import { decodeYolo } from './decode.ts'
 import type { Detection } from './types.ts'
 
 export type WorkerRequest =
-  | { type: 'init'; modelUrl: string; wasmBase: string; classes: number[]; forceWasm: boolean }
+  | { type: 'init'; modelUrl: string; wasmBase: string; classes: number[]; forceWasm: boolean; threads: number }
   | { type: 'run'; id: number; data: ArrayBuffer; width: number; height: number; minScore: number }
 
 export type WorkerResponse =
@@ -21,7 +21,7 @@ async function init(req: Extract<WorkerRequest, { type: 'init' }>) {
   classes = req.classes
   ort.env.logLevel = 'error'
   ort.env.wasm.wasmPaths = req.wasmBase
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? req.threads : 1
   const model = new Uint8Array(await (await fetch(req.modelUrl)).arrayBuffer())
 
   const attempts: string[] = []
@@ -45,13 +45,17 @@ async function init(req: Extract<WorkerRequest, { type: 'init' }>) {
   post({ type: 'error', message: `Could not start the model: ${String(lastError)}` })
 }
 
+// One input buffer, reused for every frame of the same size, so a long live
+// session does not create (and leave for the garbage collector) one per frame.
+let chw = new Float32Array(0)
+
 async function run(req: Extract<WorkerRequest, { type: 'run' }>) {
   if (!session) return post({ type: 'error', id: req.id, message: 'Model not loaded' })
   const t0 = performance.now()
   const { width, height } = req
   const rgba = new Uint8ClampedArray(req.data)
   const n = width * height
-  const chw = new Float32Array(3 * n)
+  if (chw.length !== 3 * n) chw = new Float32Array(3 * n)
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     chw[i] = rgba[p] / 255
     chw[n + i] = rgba[p + 1] / 255
@@ -61,11 +65,15 @@ async function run(req: Extract<WorkerRequest, { type: 'run' }>) {
   const outputs = await session.run({ [session.inputNames[0]]: input })
   const out = outputs[session.outputNames[0]]
   const dets = decodeYolo(out.data as Float32Array, out.dims, classes, req.minScore)
+  for (const t of Object.values(outputs)) t.dispose()
   post({ type: 'result', id: req.id, dets, ms: performance.now() - t0 })
 }
 
+// one job at a time: the input buffer above is shared between frames
+let queue: Promise<unknown> = Promise.resolve()
 self.onmessage = (e: MessageEvent<WorkerRequest>) => {
   const req = e.data
-  const job = req.type === 'init' ? init(req) : run(req)
-  job.catch((err) => post({ type: 'error', id: req.type === 'run' ? req.id : undefined, message: String(err) }))
+  queue = queue
+    .then(() => (req.type === 'init' ? init(req) : run(req)))
+    .catch((err) => post({ type: 'error', id: req.type === 'run' ? req.id : undefined, message: String(err) }))
 }

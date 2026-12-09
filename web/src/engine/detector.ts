@@ -31,12 +31,14 @@ export class Detector {
     const base = new URL(import.meta.env.BASE_URL, location.href)
     const meta: ModelMeta = await (await fetch(new URL('models/model.json', base), { cache: 'no-cache' })).json()
     const worker = new Worker(new URL('./detector.worker.ts', import.meta.url), { type: 'module' })
+    const forceWasm = new URLSearchParams(location.search).get('backend') === 'wasm'
     const init: WorkerRequest = {
       type: 'init',
       modelUrl: new URL(`models/${meta.file}?v=${encodeURIComponent(meta.version)}`, base).href,
       wasmBase: import.meta.env.VITE_ORT_WASM_BASE || new URL('ort/', base).href,
       classes: [...meta.classes.ball, ...meta.classes.hoop],
-      forceWasm: new URLSearchParams(location.search).get('backend') === 'wasm',
+      forceWasm,
+      threads: cpuThreads(forceWasm),
     }
     const backend = await new Promise<string>((resolve, reject) => {
       worker.onmessage = (e: MessageEvent<WorkerResponse>) => {
@@ -106,6 +108,21 @@ export class Detector {
       })),
     })
   }
+}
+
+/**
+ * How many CPU threads the model engine may use. Every extra thread loads its
+ * own copy of the engine and they share one large block of memory. Safari on
+ * iPhone kills pages that do this under load ("A problem repeatedly occurred"),
+ * so iPhones get one thread. The same goes when the GPU will do the work,
+ * since the threads would only sit there using memory.
+ */
+function cpuThreads(forceWasm: boolean): number {
+  const ua = navigator.userAgent
+  const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+  const gpu = !forceWasm && 'gpu' in navigator
+  if (apple || gpu) return 1
+  return Math.min(4, navigator.hardwareConcurrency || 1)
 }
 
 let shared: Promise<Detector> | null = null
