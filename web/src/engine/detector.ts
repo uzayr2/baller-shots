@@ -34,7 +34,7 @@ export class Detector {
     const base = new URL(import.meta.env.BASE_URL, location.href)
     const meta: ModelMeta = await (await fetch(new URL('models/model.json', base), { cache: 'no-cache' })).json()
     const worker = new Worker(new URL('./detector.worker.ts', import.meta.url), { type: 'module' })
-    const forceWasm = new URLSearchParams(location.search).get('backend') === 'wasm'
+    const forceWasm = !tryGpu()
     const init: Extract<WorkerRequest, { type: 'init' }> = {
       type: 'init',
       modelUrl: new URL(`models/${meta.file}?v=${encodeURIComponent(meta.version)}`, base).href,
@@ -121,11 +121,32 @@ export class Detector {
  * since the threads would only sit there using memory.
  */
 function cpuThreads(forceWasm: boolean): number {
-  const ua = navigator.userAgent
-  const apple = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+  // ?threads=N overrides, to try a faster CPU setting on a phone
+  const asked = Number(new URLSearchParams(location.search).get('threads'))
+  if (asked >= 1 && asked <= 8) return Math.round(asked)
   const gpu = !forceWasm && 'gpu' in navigator
-  if (apple || gpu) return 1
+  if (appleMobile() || gpu) return 1
   return Math.min(4, navigator.hardwareConcurrency || 1)
+}
+
+function appleMobile(): boolean {
+  const ua = navigator.userAgent
+  return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+}
+
+/**
+ * Whether to run the model on the GPU (WebGPU) when the browser has it.
+ * Not on iPhone or iPad: tested on iOS 18.7, Safari killed the page within
+ * seconds whenever the model ran on WebGPU next to the live camera, even with
+ * recording off, while the CPU ran the same sessions without trouble.
+ * ?backend=webgpu forces the GPU (to re-test on a newer iOS); ?backend=wasm
+ * forces the CPU anywhere.
+ */
+function tryGpu(): boolean {
+  const choice = new URLSearchParams(location.search).get('backend')
+  if (choice === 'wasm') return false
+  if (choice === 'webgpu') return true
+  return !appleMobile()
 }
 
 let shared: Promise<Detector> | null = null

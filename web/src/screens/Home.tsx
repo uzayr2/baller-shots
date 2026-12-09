@@ -25,7 +25,7 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
       (d) => {
         if (!alive) return
         setModelOk(true)
-        const speed = d.backend === 'webgpu' ? 'fast mode (GPU)' : 'compatibility mode (slower)'
+        const speed = d.backend === 'webgpu' ? 'runs on the GPU' : 'runs on the CPU'
         const hoop = d.canFindHoop ? '' : ' · you place the hoop by hand'
         setModel(`Model ${d.meta.version} · ${speed}${hoop}`)
       },

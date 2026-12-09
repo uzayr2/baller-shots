@@ -43,6 +43,15 @@ training/   scripts to turn your own footage into a trained model for the websit
   the setup screen says so; set the phone's Auto-Lock to Never in that case.
 - **While developing**, every file you save reloads the page on any phone
   connected to the dev server, which ends a recording in progress.
+- **iPhones and iPads run the model on the CPU.** On iOS 18.7, Safari killed
+  the page within seconds whenever the model ran on the GPU (WebGPU) beside the
+  live camera. Other devices use the GPU when they have it. To re-test the GPU
+  on a newer iOS, open the site with `?backend=webgpu`.
+- **Debugging live recording on a phone:** a session that stops early shows
+  "What it was doing when it stopped" on its summary screen: a step-by-step
+  trail with a Copy button. Address switches turn parts off one at a time:
+  `?record=off`, `?count=off`, `?voice=off`, `?backend=wasm` (CPU),
+  `?backend=webgpu` (GPU) and `?threads=4` (CPU threads). See [web/src/lib/testSwitches.ts](web/src/lib/testSwitches.ts).
 
 ## Run the website
 
@@ -103,8 +112,8 @@ The full step-by-step is in [training/README.md](training/README.md). In short:
 The repo is ready for Vercel: `web/vercel.json` sets the install and build
 commands, the output folder and the two headers the app needs
 (`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`). Without
-those headers, phones without WebGPU run the model on a single CPU thread,
-which is much slower.
+those headers, Android phones and computers without WebGPU run the model on a
+single CPU thread, which is much slower.
 
 1. Push the repo to GitHub.
 2. On vercel.com, sign up with GitHub, choose **Add New → Project**, and import

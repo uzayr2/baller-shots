@@ -5,7 +5,10 @@
  *   ?record=off   count makes but do not record the video
  *   ?count=off    record the video but do not run the model
  *   ?voice=off    no spoken "Go" or make numbers (beeps stay)
- *   ?backend=wasm run the model on the CPU instead of the GPU
+ *   ?backend=wasm   run the model on the CPU, even where the GPU is used normally
+ *   ?backend=webgpu run the model on the GPU, even on iPhone (where it crashed
+ *                   Safari on iOS 18.7; see engine/detector.ts)
+ *   ?threads=N      give the CPU model N threads (1 to 8) instead of the default
  *
  * They can be combined: ?record=off&voice=off
  */
@@ -23,4 +26,6 @@ export const switchesOff: string[] = [
   !switches.count && 'count off',
   !switches.voice && 'voice off',
   q.get('backend') === 'wasm' && 'cpu model',
+  q.get('backend') === 'webgpu' && 'gpu model',
+  q.get('threads') && `${q.get('threads')} threads`,
 ].filter((s): s is string => !!s)
