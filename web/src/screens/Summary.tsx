@@ -145,6 +145,15 @@ export default function Summary({ id, video, onBack }: Props) {
       )
     })
 
+  const copyTrail = async (lines: string[]) => {
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      setNote('Copied. Paste it into your message to the developer.')
+    } catch {
+      setNote('Could not copy. Take a screenshot of it instead.')
+    }
+  }
+
   const remove = async () => {
     if (!confirm('Delete this session and its video from this phone?')) return
     await deleteSession(session.id)
@@ -194,7 +203,18 @@ export default function Summary({ id, video, onBack }: Props) {
 
       {note && <p className="note">{note}</p>}
       {session.interrupted && (
-        <p className="note">This recording stopped early (the page was closed or reloaded), so it only covers what was captured up to then.</p>
+        <div className="note">
+          <p>This recording stopped early (the page was closed or reloaded), so it only covers what was captured up to then.</p>
+          {session.trail && (
+            <details className="trail">
+              <summary>What it was doing when it stopped</summary>
+              <pre>{session.trail.join('\n')}</pre>
+              <button className="btn small" onClick={() => void copyTrail(session.trail!)}>
+                Copy
+              </button>
+            </details>
+          )}
+        </div>
       )}
 
       <section className="card">

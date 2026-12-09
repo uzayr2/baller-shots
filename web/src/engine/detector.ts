@@ -14,15 +14,18 @@ const round32 = (v: number) => Math.max(32, Math.round(v / 32) * 32)
 export class Detector {
   readonly meta: ModelMeta
   readonly backend: string
+  /** CPU threads the model engine was given. */
+  readonly threads: number
   private worker: Worker
   private canvas = document.createElement('canvas')
   private ctx = this.canvas.getContext('2d', { willReadFrequently: true })!
   private nextId = 1
   private pending = new Map<number, { resolve: (r: DetectResult) => void; reject: (e: Error) => void; scale: number; rect: Box }>()
 
-  private constructor(meta: ModelMeta, backend: string, worker: Worker) {
+  private constructor(meta: ModelMeta, backend: string, threads: number, worker: Worker) {
     this.meta = meta
     this.backend = backend
+    this.threads = threads
     this.worker = worker
     worker.onmessage = (e: MessageEvent<WorkerResponse>) => this.onMessage(e.data)
   }
@@ -32,7 +35,7 @@ export class Detector {
     const meta: ModelMeta = await (await fetch(new URL('models/model.json', base), { cache: 'no-cache' })).json()
     const worker = new Worker(new URL('./detector.worker.ts', import.meta.url), { type: 'module' })
     const forceWasm = new URLSearchParams(location.search).get('backend') === 'wasm'
-    const init: WorkerRequest = {
+    const init: Extract<WorkerRequest, { type: 'init' }> = {
       type: 'init',
       modelUrl: new URL(`models/${meta.file}?v=${encodeURIComponent(meta.version)}`, base).href,
       wasmBase: import.meta.env.VITE_ORT_WASM_BASE || new URL('ort/', base).href,
@@ -48,7 +51,7 @@ export class Detector {
       worker.onerror = (e) => reject(new Error(e.message || 'Model worker failed to start'))
       worker.postMessage(init)
     })
-    return new Detector(meta, backend, worker)
+    return new Detector(meta, backend, init.threads, worker)
   }
 
   get canFindHoop(): boolean {

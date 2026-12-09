@@ -7,14 +7,17 @@ import { beep, buzzer, makeSound, say, unlockAudio } from '../lib/audio.ts'
 import { addChunk, clearChunks, deleteDraft, getChunks, putDraft, putSession, putVideo, type Session } from '../lib/db.ts'
 import { clock } from '../lib/format.ts'
 import { recorderMime } from '../lib/highlight.ts'
+import { switches, switchesOff } from '../lib/testSwitches.ts'
 import { currentTheme } from '../lib/theme.ts'
+import { deviceLine, trail, trailEnd, trailStart } from '../lib/trail.ts'
 import { allowSleep, canKeepAwake, keepAwake } from '../lib/wake.ts'
 
 export type CaptureSource = { kind: 'live' } | { kind: 'file'; file: File }
 
 interface Props {
   source: CaptureSource
-  onDone: (sessionId: string, video: Blob) => void
+  /** `video` is missing only for a live session run with the record=off test switch. */
+  onDone: (sessionId: string, video?: Blob) => void
   onCancel: () => void
 }
 
@@ -65,6 +68,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
   const detectorRef = useRef<Detector | null>(null)
   const hoopRef = useRef<Box | null>(null)
   const runRef = useRef<{ stopped: boolean; finish: () => void } | null>(null)
+  const cameraRef = useRef('') // what the camera actually delivers, for the trail
 
   const [phase, setPhase] = useState<Phase>('loading')
   const [error, setError] = useState<string | null>(null)
@@ -104,6 +108,8 @@ export default function Capture({ source, onDone, onCancel }: Props) {
         })
         if (cancelled) return stream.getTracks().forEach((t) => t.stop())
         streamRef.current = stream
+        const cam = stream.getVideoTracks()[0]?.getSettings()
+        cameraRef.current = cam ? `${cam.width}×${cam.height} ${Math.round(cam.frameRate ?? 0)}fps ${facing === 'user' ? 'front' : 'back'}` : '?'
         video.srcObject = stream
       } else {
         url = URL.createObjectURL(source.file)
@@ -242,6 +248,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
 
     const id = crypto.randomUUID()
     const createdAt = new Date().toISOString()
+    trail(`session ${id}`)
     let mime = source.kind === 'file' ? source.file.type : ''
     const snapshot = (durationSec: number): Session => ({
       schema: 1,
@@ -268,13 +275,19 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     const inMemory: Blob[] = [] // only used if storage refuses a write
     let toStorage = true
     let writes: Promise<void> = Promise.resolve()
+    let pieces = 0
+    let storedBytes = 0
     const saveChunk = (blob: Blob) => {
+      if (++pieces === 1) trail(`first video piece, ${Math.round(blob.size / 1024)} KB`)
       writes = writes.then(async () => {
         if (toStorage) {
           try {
             await addChunk(id, blob)
+            storedBytes += blob.size
+            if (pieces === 1) trail('first video piece stored')
             return
-          } catch {
+          } catch (e) {
+            trail(`storage refused a piece: ${(e as Error).message}`)
             toStorage = false
           }
         }
@@ -285,12 +298,18 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       if (live && !run.stopped) void putDraft(snapshot(now())).catch(() => {})
     }
 
-    if (live) {
+    if (live && switches.record) {
       const want = recorderMime('record')
+      trail(`recorder: creating (${want || 'default format'})`)
       recorder = new MediaRecorder(streamRef.current!, { mimeType: want || undefined, videoBitsPerSecond: 4_000_000 })
       mime = recorder.mimeType || want
       recorder.ondataavailable = (e) => e.data.size && saveChunk(e.data)
+      recorder.onerror = (e) => trail(`recorder error: ${(e as Event & { error?: DOMException }).error?.message ?? e.type}`)
+      trail('recorder: starting')
       recorder.start(1000)
+      trail(`recorder: started (${mime})`)
+    } else if (live) {
+      trail('recording off (test switch)')
     } else {
       video.currentTime = 0
       video.playbackRate = 1
@@ -301,6 +320,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       if (run.stopped) return
       const durationSec = live ? now() : video.ended ? video.duration : video.currentTime
       const session = snapshot(durationSec)
+      if (live) trail(`stopping at ${durationSec.toFixed(1)}s`)
       run.stopped = true
       clearInterval(timer)
       setPhase('saving')
@@ -327,14 +347,20 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       if (live) {
         await clearChunks(id).catch(() => {})
         await deleteDraft(id).catch(() => {})
+        trailEnd(`saved, video ${blob ? Math.round(blob.size / 1024) : 0} KB`)
       }
-      onDone(id, blob ?? (source as { file: File }).file)
+      onDone(id, blob ?? (source.kind === 'file' ? source.file : undefined))
     }
     const run = { stopped: false, finish: () => void finish() }
     runRef.current = run
     saveDraft()
     // if the camera is taken away (another app, a call), save what we have
-    if (live) streamRef.current!.getVideoTracks()[0]?.addEventListener('ended', run.finish)
+    if (live) {
+      streamRef.current!.getVideoTracks()[0]?.addEventListener('ended', () => {
+        trail('camera stopped by the phone')
+        run.finish()
+      })
+    }
 
     const paint = (res: FrameResult) => {
       drawHoop(g, box, { w, h }, false, performance.now() < flashUntil)
@@ -358,20 +384,24 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     let endRetries = 0
 
     const onFrame = async (mediaTime?: number) => {
-      if (run.stopped || analysing) return
+      if (run.stopped || analysing || !switches.count) return
       const started = performance.now()
       if (live && started - lastStart < 1000 / LIVE_MAX_PER_SEC - 5) return schedule()
       analysing = true
       lastStart = started
       const t = mediaTime ?? now()
+      const first = runner.frames === 0
+      if (first && live) trail('model: first frame')
       try {
         const res = await runner.process(video, t)
         if (run.stopped) return
         if (res) {
+          if (first && live) trail(`model: first frame done in ${Math.round(performance.now() - started)} ms`)
           frameMs = frameMs * 0.9 + (performance.now() - started) * 0.1
           lastWall = performance.now()
           lastT = t
           if (res.make) {
+            if (live) trail(`make #${runner.makes.length}`)
             flashUntil = performance.now() + 700
             setCount(runner.makes.length)
             makeSound(runner.makes.length)
@@ -380,6 +410,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
           paint(res)
         }
       } catch (e) {
+        trail(`model error: ${(e as Error).message}`)
         run.stopped = true
         setError(`The model stopped working: ${(e as Error).message}`)
         return
@@ -400,6 +431,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     // An upload must never play on while nobody is analysing it (e.g. the tab
     // is in the background): pause it, and carry on when the page is back.
     const onVisibility = () => {
+      if (live) trail(document.hidden ? 'page hidden (app switched or screen locked)' : 'page visible again')
       if (live || run.stopped) return
       if (document.hidden) video.pause()
       else void video.play()
@@ -411,13 +443,16 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       if (run.stopped) return document.removeEventListener('visibilitychange', onVisibility)
       const e = now()
       setElapsed(e)
-      if (++ticks % (DRAFT_EVERY_SEC * 4) === 0) saveDraft()
+      if (++ticks % (DRAFT_EVERY_SEC * 4) === 0) {
+        saveDraft()
+        if (live) trail(`${e.toFixed(0)}s: ${runner.frames} frames analysed, ${pieces} video pieces, ${(storedBytes / 1e6).toFixed(1)} MB stored`)
+      }
       const capacity = 1000 / frameMs
       // The browser stops handing us frames when the page is not being drawn.
       // Keep counting anyway from this timer.
       if (performance.now() - lastWall > 400 && !video.paused) void onFrame()
       if (live) {
-        setHud(`${runner.fps.toFixed(0)} fps · ${detector.backend}`)
+        setHud([switches.count ? `${runner.fps.toFixed(0)} fps · ${detector.backend}` : '', ...switchesOff].filter(Boolean).join(' · '))
         if (limit && e >= limit) {
           buzzer()
           run.finish()
@@ -450,13 +485,24 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     setCount(0)
     setElapsed(0)
     setPhase('running')
-    schedule()
+    if (switches.count) schedule()
+    else trail('counting off (test switch)')
   }, [live, limit, onDone, source])
 
   const start = () => {
     unlockAudio()
     keepAwake() // asked for here, on the tap, so the screen stays on for the whole session
     if (!live) return begin()
+    const d = detectorRef.current
+    trailStart(
+      [
+        deviceLine(),
+        d ? `model on ${d.backend}, ${d.threads} thread${d.threads === 1 ? '' : 's'}` : 'model ?',
+        `camera ${cameraRef.current}`,
+        switchesOff.length ? `test: ${switchesOff.join(', ')}` : 'all on',
+      ].join(' · '),
+    )
+    trail(`countdown ${countdownSec}s`)
     setCountdown(countdownSec)
     setPhase('countdown')
   }
@@ -478,7 +524,9 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       setCountdown(left)
       if (left > 0) return beep(left <= 3 ? 880 : 520)
       clearInterval(timer)
+      trail('countdown done')
       beep(1320, 500)
+      if (switches.voice) trail('saying "Go"')
       say('Go')
       begin()
     }, 1000)
@@ -541,6 +589,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
               className="btn"
               onClick={() => {
                 allowSleep()
+                trailEnd('countdown cancelled')
                 setPhase('setup')
               }}
             >

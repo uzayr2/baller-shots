@@ -202,6 +202,30 @@ dd {
   border: 1px solid var(--line);
 }
 
+.trail {
+  margin-top: 10px;
+}
+
+.trail summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.trail pre {
+  margin: 8px 0;
+  padding: 10px;
+  max-height: 260px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .card {
   background: var(--panel);
   border: 1px solid var(--line);

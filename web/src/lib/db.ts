@@ -1,4 +1,5 @@
 import type { Box, EngineConfig, Make } from '../engine/types.ts'
+import { readTrail } from './trail.ts'
 
 /**
  * One shooting session. This is the record a future backend/leaderboard would
@@ -26,6 +27,8 @@ export interface Session {
   config: EngineConfig
   /** True if the recording was cut short (page reloaded, phone locked, browser closed) and recovered afterwards. */
   interrupted?: boolean
+  /** For an interrupted live session: the steps it got through before it stopped (see lib/trail.ts). */
+  trail?: string[]
 }
 
 const KEEP_VIDEOS = 3
@@ -119,8 +122,10 @@ export function recoverDrafts(): Promise<Session[]> {
   recovering ??= (async () => {
     const drafts = await tx<Session[]>('drafts', 'readonly', (s) => s.getAll())
     const recovered: Session[] = []
+    const trail = readTrail()
     for (const draft of drafts) {
-      const session: Session = { ...draft, interrupted: true }
+      const ours = trail.some((line) => line.includes(draft.id))
+      const session: Session = { ...draft, interrupted: true, ...(ours ? { trail } : {}) }
       const chunks = await getChunks(draft.id)
       await putSession(session)
       if (chunks.length) await putVideo(draft.id, new Blob(chunks, { type: draft.video.mime }))

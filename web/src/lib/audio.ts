@@ -1,3 +1,5 @@
+import { switches } from './testSwitches.ts'
+
 // Sound matters here: the phone is on the floor metres away, so the shooter
 // hears the count rather than reads it.
 
@@ -26,7 +28,7 @@ export function beep(freq = 880, ms = 140, gain = 0.25) {
 }
 
 export function say(text: string) {
-  if (!('speechSynthesis' in window)) return
+  if (!switches.voice || !('speechSynthesis' in window)) return
   speechSynthesis.cancel()
   const u = new SpeechSynthesisUtterance(text)
   u.rate = 1.1
