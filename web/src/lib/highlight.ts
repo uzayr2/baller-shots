@@ -1,6 +1,18 @@
-/** Picks a recording format this browser can produce (Safari: mp4, Chrome/Firefox: webm). */
-export function recorderMime(): string {
-  const options = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+import { currentTheme } from './theme.ts'
+
+const MP4 = ['video/mp4;codecs=avc1', 'video/mp4']
+const WEBM = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+const isSafari = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent)
+
+/**
+ * Picks a recording format this browser can produce.
+ *  - 'clip': a short clip to share. MP4 where possible, because chat apps and
+ *    photo libraries accept it everywhere.
+ *  - 'record': a long live recording saved in one-second pieces. Safari does
+ *    this in MP4; elsewhere WebM is the format built for it.
+ */
+export function recorderMime(purpose: 'clip' | 'record'): string {
+  const options = purpose === 'clip' || isSafari ? [...MP4, ...WEBM] : [...WEBM, ...MP4]
   return options.find((m) => MediaRecorder.isTypeSupported(m)) ?? ''
 }
 
@@ -61,6 +73,7 @@ export async function makeHighlight(
   canvas.height = Math.round((video.videoHeight * scale) / 2) * 2
   const g = canvas.getContext('2d')!
 
+  const theme = currentTheme()
   const draw = () => {
     g.drawImage(video, 0, 0, canvas.width, canvas.height)
     const u = canvas.height / 720
@@ -69,16 +82,16 @@ export async function makeHighlight(
     g.textBaseline = 'middle'
     const text = scored ? label : 'BALLER'
     const w = g.measureText(text).width + 36 * u
-    g.fillStyle = scored ? '#ff7a1a' : 'rgba(0,0,0,0.55)'
+    g.fillStyle = scored ? theme.accent : 'rgba(0,0,0,0.55)'
     g.beginPath()
     g.roundRect(24 * u, 24 * u, w, 60 * u, 30 * u)
     g.fill()
-    g.fillStyle = '#fff'
+    g.fillStyle = scored ? theme.accentInk : '#fff'
     g.fillText(text, 42 * u, 55 * u)
   }
   draw()
 
-  const mime = recorderMime()
+  const mime = recorderMime('clip')
   const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: mime || undefined, videoBitsPerSecond: 5_000_000 })
   const chunks: Blob[] = []
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data)

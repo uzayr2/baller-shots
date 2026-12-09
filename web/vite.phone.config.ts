@@ -5,4 +5,11 @@ import basicSsl from '@vitejs/plugin-basic-ssl'
 import { defineConfig, mergeConfig } from 'vite'
 import base from './vite.config.ts'
 
-export default mergeConfig(base, defineConfig({ plugins: [basicSsl()] }))
+export default mergeConfig(
+  base,
+  defineConfig({
+    plugins: [basicSsl()],
+    // its own cache, so it can run at the same time as `npm run dev`
+    cacheDir: 'node_modules/.vite-phone',
+  }),
+)

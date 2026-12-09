@@ -28,6 +28,22 @@ training/   scripts to turn your own footage into a trained model for the websit
    move, are ignored. Code: [web/src/engine/shotDetector.ts](web/src/engine/shotDetector.ts),
    settings: [web/src/engine/config.json](web/src/engine/config.json).
 
+## Things worth knowing
+
+- **Colour schemes** are picked on the home screen and also colour the stat
+  card and clips. They are defined in [web/src/lib/theme.ts](web/src/lib/theme.ts);
+  add an entry to `THEMES` to add one.
+- **The countdown** before a live session starts can be set from 5 to 20
+  seconds on the setup screen.
+- **Live recordings are saved as they go.** The video and the count are written
+  to the phone's storage every second or two. If the page reloads, the phone
+  locks, or the browser is closed mid-session, the session is recovered the
+  next time the site opens instead of being lost.
+- **The screen is kept on** while a session runs. If the browser cannot do that,
+  the setup screen says so; set the phone's Auto-Lock to Never in that case.
+- **While developing**, every file you save reloads the page on any phone
+  connected to the dev server, which ends a recording in progress.
+
 ## Run the website
 
 ```bash
@@ -80,10 +96,41 @@ The full step-by-step is in [training/README.md](training/README.md). In short:
 
 ## Deploying
 
-`web/dist` is a plain static site. Any static host works:
+`web/dist` is a plain static site. Any static host works.
 
-- **GitHub Pages / Netlify / Vercel**: upload or connect the repo, build command
-  `npm run build`, output folder `web/dist`.
+### Vercel (free Hobby plan)
+
+The repo is ready for Vercel: `vercel.json` at the root sets the install and
+build commands, the output folder (`web/dist`) and the two headers the app
+needs (`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`).
+Without those headers, phones without WebGPU run the model on a single CPU
+thread, which is much slower.
+
+1. Push the repo to GitHub (it can be private).
+2. On vercel.com, sign up with GitHub, choose **Add New → Project**, and import
+   the repo. Leave **Root Directory** as the repo root and change nothing else:
+   `vercel.json` provides the settings.
+3. Press **Deploy**. You get a `https://<name>.vercel.app` address that works
+   on phones straight away.
+
+Every push to `main` redeploys. To ship a newly trained model, run
+`training/05_export.py`, commit `web/public/models/`, and push.
+
+Things to know about the free plan:
+
+- It is for non-commercial use only.
+- It includes 100 GB of transfer a month. A first visit downloads up to
+  about 38 MB (the ONNX Runtime engine and the model), less where compressed. The browser
+  caches both, so repeat visits are small.
+- Preview deployments (from branches other than `main`) may show the Vercel
+  toolbar, which the strict headers can block. The production address is
+  unaffected.
+
+### Other hosts
+
+- **GitHub Pages / Netlify**: build command `npm run build` in `web`, output
+  folder `web/dist`. GitHub Pages cannot set the headers above, so the model
+  runs single-threaded there. Netlify reads `web/public/_headers`.
 - **Cloudflare Pages**: has a 25 MB per-file limit and the ONNX Runtime `.wasm`
   file is larger. Build with
   `VITE_ORT_WASM_BASE=https://cdn.jsdelivr.net/npm/onnxruntime-web@<version>/dist/`

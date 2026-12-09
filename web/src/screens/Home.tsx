@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { getDetector } from '../engine/detector.ts'
-import { listSessions, type Session } from '../lib/db.ts'
+import { listSessions, recoverDrafts, type Session } from '../lib/db.ts'
 import { clock, dateLabel, modeLabel } from '../lib/format.ts'
+import { currentTheme, setTheme, THEMES } from '../lib/theme.ts'
 
 interface Props {
   onLive: () => void
@@ -15,6 +16,8 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
   const [model, setModel] = useState('Loading the model…')
   const [modelOk, setModelOk] = useState<boolean | null>(null)
   const [sessions, setSessions] = useState<Session[]>([])
+  const [recovered, setRecovered] = useState<Session | null>(null)
+  const [themeId, setThemeId] = useState(currentTheme().id)
 
   useEffect(() => {
     let alive = true
@@ -32,7 +35,13 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
         setModel(e.message)
       },
     )
-    listSessions().then((s) => alive && setSessions(s), () => {})
+    // first rescue any recording that was cut off, then list everything
+    recoverDrafts()
+      .then((r) => {
+        if (alive && r.length) setRecovered(r[r.length - 1])
+        return listSessions()
+      })
+      .then((s) => alive && setSessions(s), () => {})
     return () => {
       alive = false
     }
@@ -71,6 +80,19 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
 
       <p className={`model-status ${modelOk === false ? 'bad' : ''}`}>{model}</p>
 
+      {recovered && (
+        <section className="card notice">
+          <h2>Your last recording stopped early</h2>
+          <p className="muted">
+            The page was closed or reloaded while recording. What was captured up to that point has been saved:{' '}
+            {recovered.makes.length} {recovered.makes.length === 1 ? 'make' : 'makes'} in {clock(recovered.durationSec)}.
+          </p>
+          <button className="btn" onClick={() => onOpen(recovered.id)}>
+            Open it
+          </button>
+        </section>
+      )}
+
       {last && (
         <section className="card">
           <div className="card-head">
@@ -91,6 +113,27 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
           </button>
         </section>
       )}
+
+      <section className="card">
+        <h2>Colours</h2>
+        <div className="swatches" role="radiogroup" aria-label="Colour scheme">
+          {THEMES.map((t) => (
+            <button
+              key={t.id}
+              role="radio"
+              aria-checked={themeId === t.id}
+              className={`swatch ${themeId === t.id ? 'on' : ''}`}
+              onClick={() => {
+                setTheme(t.id)
+                setThemeId(t.id)
+              }}
+            >
+              <span className="swatch-dot" style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.accent} 50%)` }} />
+              {t.name}
+            </button>
+          ))}
+        </div>
+      </section>
 
       <section className="card steps">
         <h2>Set up in three steps</h2>
@@ -121,8 +164,8 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
 export function BallIcon() {
   return (
     <svg className="ball-icon" viewBox="0 0 48 48" aria-hidden="true">
-      <circle cx="24" cy="24" r="21" fill="#ff7a1a" />
-      <g fill="none" stroke="#0d0f12" strokeWidth="2.4">
+      <circle cx="24" cy="24" r="21" fill="var(--accent)" />
+      <g fill="none" stroke="var(--bg)" strokeWidth="2.4">
         <path d="M3 24h42M24 3v42" />
         <path d="M9 9c8 8 8 22 0 30M39 9c-8 8-8 22 0 30" />
       </g>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Make } from '../engine/types.ts'
 import { deleteSession, getSession, getVideo, putSession, type Session } from '../lib/db.ts'
 import { clock, dateLabel, fileStem, modeLabel, perMinute, videoExt } from '../lib/format.ts'
@@ -30,10 +30,17 @@ export default function Summary({ id, video, onBack }: Props) {
     }
   }, [id, video])
 
-  const url = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob])
+  // The address has to be made and released inside the same effect: React runs
+  // effects twice in development, and releasing a memoised address there left
+  // the player pointing at a video that no longer existed.
+  const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
-    if (url) return () => URL.revokeObjectURL(url)
-  }, [url])
+    if (!blob) return
+    const u = URL.createObjectURL(blob)
+    // oxlint-disable-next-line react/set-state-in-effect
+    setUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [blob])
 
   if (missing) {
     return (
@@ -140,6 +147,9 @@ export default function Summary({ id, video, onBack }: Props) {
       </section>
 
       {note && <p className="note">{note}</p>}
+      {session.interrupted && (
+        <p className="note">This recording stopped early (the page was closed or reloaded), so it only covers what was captured up to then.</p>
+      )}
 
       <section className="card">
         <div className="card-head">

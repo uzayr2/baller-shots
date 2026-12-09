@@ -24,23 +24,39 @@ export interface Session {
   backend: string
   analysedFps: number
   config: EngineConfig
+  /** True if the recording was cut short (page reloaded, phone locked, browser closed) and recovered afterwards. */
+  interrupted?: boolean
 }
 
 const KEEP_VIDEOS = 3
 
+/**
+ * Stores:
+ *   sessions  finished sessions, by id
+ *   videos    the recording of a session, by session id
+ *   drafts    the live session being recorded right now (rewritten every few seconds)
+ *   chunks    its video, one piece per second, so nothing is lost if the page dies
+ */
+type Store = 'sessions' | 'videos' | 'drafts' | 'chunks'
+
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('baller', 1)
+    const req = indexedDB.open('baller', 2)
     req.onupgradeneeded = () => {
-      req.result.createObjectStore('sessions', { keyPath: 'id' })
-      req.result.createObjectStore('videos')
+      const db = req.result
+      if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'id' })
+      if (!db.objectStoreNames.contains('videos')) db.createObjectStore('videos')
+      if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: 'id' })
+      if (!db.objectStoreNames.contains('chunks')) {
+        db.createObjectStore('chunks', { autoIncrement: true }).createIndex('session', 'session')
+      }
     }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error)
   })
 }
 
-async function tx<T>(store: 'sessions' | 'videos', mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+async function tx<T>(store: Store, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await open()
   try {
     return await new Promise<T>((resolve, reject) => {
@@ -73,4 +89,46 @@ export async function putVideo(id: string, blob: Blob): Promise<void> {
 export async function deleteSession(id: string): Promise<void> {
   await tx('sessions', 'readwrite', (s) => s.delete(id))
   await tx('videos', 'readwrite', (s) => s.delete(id))
+}
+
+// ---- crash-safe live recording ----
+
+export const putDraft = (session: Session) => tx('drafts', 'readwrite', (s) => s.put(session))
+export const deleteDraft = (id: string) => tx('drafts', 'readwrite', (s) => s.delete(id))
+export const addChunk = (id: string, blob: Blob) => tx('chunks', 'readwrite', (s) => s.add({ session: id, blob }))
+
+/** The recorded pieces of a session, in the order they were recorded. */
+export async function getChunks(id: string): Promise<Blob[]> {
+  const rows = await tx<Array<{ blob: Blob }>>('chunks', 'readonly', (s) => s.index('session').getAll(id))
+  return rows.map((r) => r.blob)
+}
+
+export async function clearChunks(id: string): Promise<void> {
+  const keys = await tx<IDBValidKey[]>('chunks', 'readonly', (s) => s.index('session').getAllKeys(id))
+  for (const k of keys) await tx('chunks', 'readwrite', (s) => s.delete(k))
+}
+
+let recovering: Promise<Session[]> | null = null
+
+/**
+ * Finds live sessions that never finished (the page was reloaded or closed
+ * mid-recording) and saves them as normal sessions with whatever was recorded.
+ * Runs once per page load.
+ */
+export function recoverDrafts(): Promise<Session[]> {
+  recovering ??= (async () => {
+    const drafts = await tx<Session[]>('drafts', 'readonly', (s) => s.getAll())
+    const recovered: Session[] = []
+    for (const draft of drafts) {
+      const session: Session = { ...draft, interrupted: true }
+      const chunks = await getChunks(draft.id)
+      await putSession(session)
+      if (chunks.length) await putVideo(draft.id, new Blob(chunks, { type: draft.video.mime }))
+      await clearChunks(draft.id)
+      await deleteDraft(draft.id)
+      recovered.push(session)
+    }
+    return recovered
+  })().catch(() => [])
+  return recovering
 }

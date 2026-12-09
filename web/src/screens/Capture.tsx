@@ -4,9 +4,11 @@ import { findHoop, SessionRunner, type FrameResult } from '../engine/runner.ts'
 import { hoopRoi } from '../engine/shotDetector.ts'
 import { defaultConfig, type Box } from '../engine/types.ts'
 import { beep, buzzer, makeSound, say, unlockAudio } from '../lib/audio.ts'
-import { putSession, putVideo, type Session } from '../lib/db.ts'
+import { addChunk, clearChunks, deleteDraft, getChunks, putDraft, putSession, putVideo, type Session } from '../lib/db.ts'
 import { clock } from '../lib/format.ts'
 import { recorderMime } from '../lib/highlight.ts'
+import { currentTheme } from '../lib/theme.ts'
+import { allowSleep, canKeepAwake, keepAwake } from '../lib/wake.ts'
 
 export type CaptureSource = { kind: 'live' } | { kind: 'file'; file: File }
 
@@ -17,8 +19,29 @@ interface Props {
 }
 
 type Phase = 'loading' | 'setup' | 'countdown' | 'running' | 'saving'
+type Facing = 'environment' | 'user'
 
-const COUNTDOWN_SEC = 10
+const FACING_KEY = 'baller.camera'
+function savedFacing(): Facing {
+  try {
+    return localStorage.getItem(FACING_KEY) === 'user' ? 'user' : 'environment'
+  } catch {
+    return 'environment'
+  }
+}
+
+const COUNTDOWN_KEY = 'baller.countdown'
+const COUNTDOWN_MIN = 5
+const COUNTDOWN_MAX = 20
+function savedCountdown(): number {
+  try {
+    const v = Number(localStorage.getItem(COUNTDOWN_KEY))
+    return v >= COUNTDOWN_MIN && v <= COUNTDOWN_MAX ? Math.round(v) : 10
+  } catch {
+    return 10
+  }
+}
+const DRAFT_EVERY_SEC = 2 // how often the session in progress is written to storage
 const HOOP_ASPECT = 0.9 // height of the rim + net box relative to its width
 const TARGET_SAMPLES_PER_SEC = 20 // for uploads: frames analysed per second of video
 const MAX_UNSEEN_SEC = 0.35 // for uploads: never let the video run further than this past the last analysed frame
@@ -48,8 +71,11 @@ export default function Capture({ source, onDone, onCancel }: Props) {
   const [limit, setLimit] = useState<number | null>(null)
   const [count, setCount] = useState(0)
   const [elapsed, setElapsed] = useState(0)
-  const [countdown, setCountdown] = useState(COUNTDOWN_SEC)
+  const [countdownSec, setCountdownSec] = useState(savedCountdown) // seconds to get into position, chosen by the user
+  const [countdown, setCountdown] = useState(0) // seconds left while counting down
   const [hud, setHud] = useState('')
+  // which camera: 'environment' = back of the phone, 'user' = screen side
+  const [facing, setFacing] = useState<Facing>(savedFacing)
 
   const setHoop = useCallback((b: Box) => {
     hoopRef.current = b
@@ -70,7 +96,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
         }
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+          video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
         })
         if (cancelled) return stream.getTracks().forEach((t) => t.stop())
         streamRef.current = stream
@@ -104,13 +130,30 @@ export default function Capture({ source, onDone, onCancel }: Props) {
 
     return () => {
       cancelled = true
+      allowSleep()
       if (runRef.current) runRef.current.stopped = true
       streamRef.current?.getTracks().forEach((t) => t.stop())
       streamRef.current = null
       video.pause()
+      video.srcObject = null // so the next camera starts from a clean player
       if (url) URL.revokeObjectURL(url)
     }
-  }, [source, setHoop])
+  }, [source, facing, setHoop])
+
+  // The camera has to be released before the other one can open (iPhones allow
+  // one at a time); changing `facing` re-runs the effect above, which does that.
+  const flipCamera = () => {
+    const next: Facing = facing === 'environment' ? 'user' : 'environment'
+    try {
+      localStorage.setItem(FACING_KEY, next)
+    } catch {
+      /* private mode: just don't remember it */
+    }
+    hoopRef.current = null
+    setHoopState(null)
+    setPhase('loading')
+    setFacing(next)
+  }
 
   // ---- setup: draw the hoop box, the watch area and a magnified view ----
   useEffect(() => {
@@ -133,7 +176,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       lg.fillStyle = '#000'
       lg.fillRect(0, 0, loupe.width, loupe.height)
       lg.drawImage(videoRef.current!, sx, sy, side, side, 0, 0, loupe.width, loupe.height)
-      lg.strokeStyle = '#ff7a1a'
+      lg.strokeStyle = currentTheme().accent
       lg.lineWidth = 3
       lg.strokeRect((hoop.x - sx) * k, (hoop.y - sy) * k, hoop.w * k, hoop.h * k)
       raf = requestAnimationFrame(paint)
@@ -187,70 +230,107 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     const runner = new SessionRunner(detector, box, w, h, defaultConfig)
     const canvas = overlayRef.current!
     const g = canvas.getContext('2d')!
-    const chunks: Blob[] = []
     let recorder: MediaRecorder | null = null
-    let wake: WakeLockSentinel | null = null
     let frameMs = 50
     let flashUntil = 0
     const t0 = performance.now()
     const now = () => (live ? (performance.now() - t0) / 1000 : video.currentTime)
 
+    const id = crypto.randomUUID()
+    const createdAt = new Date().toISOString()
+    let mime = source.kind === 'file' ? source.file.type : ''
+    const snapshot = (durationSec: number): Session => ({
+      schema: 1,
+      id,
+      createdAt,
+      source: source.kind === 'live' ? 'live' : 'upload',
+      mode: live && limit ? 'timed' : 'free',
+      timeLimitSec: live ? limit : null,
+      durationSec,
+      video: { width: w, height: h, mime, name: source.kind === 'file' ? source.file.name : null },
+      hoop: box,
+      makes: runner.makes.filter((m) => m.t <= durationSec),
+      removed: [],
+      reviewed: false,
+      model: detector.meta.version,
+      backend: detector.backend,
+      analysedFps: Math.round(runner.fps * 10) / 10,
+      config: defaultConfig,
+    })
+
+    // A live recording is written to the phone's storage second by second,
+    // together with the count so far. If the page dies (reload, screen lock,
+    // out of memory) the session is recovered on the next visit instead of lost.
+    const inMemory: Blob[] = [] // only used if storage refuses a write
+    let toStorage = true
+    let writes: Promise<void> = Promise.resolve()
+    const saveChunk = (blob: Blob) => {
+      writes = writes.then(async () => {
+        if (toStorage) {
+          try {
+            await addChunk(id, blob)
+            return
+          } catch {
+            toStorage = false
+          }
+        }
+        inMemory.push(blob)
+      })
+    }
+    const saveDraft = () => {
+      if (live && !run.stopped) void putDraft(snapshot(now())).catch(() => {})
+    }
+
     if (live) {
-      const mime = recorderMime()
-      recorder = new MediaRecorder(streamRef.current!, { mimeType: mime || undefined, videoBitsPerSecond: 4_000_000 })
-      recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data)
+      const want = recorderMime('record')
+      recorder = new MediaRecorder(streamRef.current!, { mimeType: want || undefined, videoBitsPerSecond: 4_000_000 })
+      mime = recorder.mimeType || want
+      recorder.ondataavailable = (e) => e.data.size && saveChunk(e.data)
       recorder.start(1000)
     } else {
       video.currentTime = 0
       video.playbackRate = 1
       void video.play()
     }
-    navigator.wakeLock?.request('screen').then((s) => (wake = s), () => {})
 
     const finish = async () => {
       if (run.stopped) return
+      const durationSec = live ? now() : video.ended ? video.duration : video.currentTime
+      const session = snapshot(durationSec)
       run.stopped = true
       clearInterval(timer)
       setPhase('saving')
-      void wake?.release()
-      const durationSec = live ? now() : video.ended ? video.duration : video.currentTime
+      allowSleep()
       let blob: Blob | null = null
       if (recorder) {
-        const stopped = new Promise((r) => recorder!.addEventListener('stop', r, { once: true }))
-        recorder.stop()
-        await stopped
-        blob = new Blob(chunks, { type: recorder.mimeType })
+        if (recorder.state !== 'inactive') {
+          const stopped = new Promise((r) => recorder!.addEventListener('stop', r, { once: true }))
+          recorder.stop()
+          await stopped
+        }
+        await writes
+        const stored = await getChunks(id).catch(() => [] as Blob[])
+        blob = new Blob([...stored, ...inMemory], { type: mime })
       } else {
         video.pause()
       }
-      const session: Session = {
-        schema: 1,
-        id: crypto.randomUUID(),
-        createdAt: new Date().toISOString(),
-        source: source.kind === 'live' ? 'live' : 'upload',
-        mode: live && limit ? 'timed' : 'free',
-        timeLimitSec: live ? limit : null,
-        durationSec,
-        video: { width: w, height: h, mime: blob?.type ?? (source.kind === 'file' ? source.file.type : ''), name: source.kind === 'file' ? source.file.name : null },
-        hoop: box,
-        makes: runner.makes.filter((m) => m.t <= durationSec),
-        removed: [],
-        reviewed: false,
-        model: detector.meta.version,
-        backend: detector.backend,
-        analysedFps: Math.round(runner.fps * 10) / 10,
-        config: defaultConfig,
-      }
       try {
         await putSession(session)
-        if (blob) await putVideo(session.id, blob)
+        if (blob) await putVideo(id, blob)
       } catch {
         /* storage full or blocked: the summary still works for this visit */
       }
-      onDone(session.id, blob ?? (source as { file: File }).file)
+      if (live) {
+        await clearChunks(id).catch(() => {})
+        await deleteDraft(id).catch(() => {})
+      }
+      onDone(id, blob ?? (source as { file: File }).file)
     }
     const run = { stopped: false, finish: () => void finish() }
     runRef.current = run
+    saveDraft()
+    // if the camera is taken away (another app, a call), save what we have
+    if (live) streamRef.current!.getVideoTracks()[0]?.addEventListener('ended', run.finish)
 
     const paint = (res: FrameResult) => {
       drawHoop(g, box, { w, h }, false, performance.now() < flashUntil)
@@ -288,6 +368,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
             flashUntil = performance.now() + 700
             setCount(runner.makes.length)
             makeSound(runner.makes.length)
+            saveDraft()
           }
           paint(res)
         }
@@ -318,10 +399,12 @@ export default function Capture({ source, onDone, onCancel }: Props) {
     }
     document.addEventListener('visibilitychange', onVisibility)
 
+    let ticks = 0
     const timer = setInterval(() => {
       if (run.stopped) return document.removeEventListener('visibilitychange', onVisibility)
       const e = now()
       setElapsed(e)
+      if (++ticks % (DRAFT_EVERY_SEC * 4) === 0) saveDraft()
       const capacity = 1000 / frameMs
       // The browser stops handing us frames when the page is not being drawn.
       // Keep counting anyway from this timer.
@@ -365,14 +448,24 @@ export default function Capture({ source, onDone, onCancel }: Props) {
 
   const start = () => {
     unlockAudio()
+    keepAwake() // asked for here, on the tap, so the screen stays on for the whole session
     if (!live) return begin()
-    setCountdown(COUNTDOWN_SEC)
+    setCountdown(countdownSec)
     setPhase('countdown')
+  }
+
+  const chooseCountdown = (sec: number) => {
+    setCountdownSec(sec)
+    try {
+      localStorage.setItem(COUNTDOWN_KEY, String(sec))
+    } catch {
+      /* private mode: just don't remember it */
+    }
   }
 
   useEffect(() => {
     if (phase !== 'countdown') return
-    let left = COUNTDOWN_SEC
+    let left = countdownSec
     const timer = setInterval(() => {
       left--
       setCountdown(left)
@@ -383,7 +476,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
       begin()
     }, 1000)
     return () => clearInterval(timer)
-  }, [phase, begin])
+  }, [phase, begin, countdownSec])
 
   // ---- render ----
   const warnings = hoop && dims ? setupWarnings(hoop, dims) : []
@@ -403,6 +496,11 @@ export default function Capture({ source, onDone, onCancel }: Props) {
         <canvas ref={overlayRef} className="overlay" />
 
         {phase === 'setup' && <canvas ref={loupeRef} className="loupe" width={180} height={180} />}
+        {phase === 'setup' && live && (
+          <button className="btn flip" onClick={flipCamera} onPointerDown={(e) => e.stopPropagation()}>
+            <FlipIcon /> Flip camera
+          </button>
+        )}
 
         {(phase === 'running' || phase === 'saving') && (
           <>
@@ -432,7 +530,13 @@ export default function Capture({ source, onDone, onCancel }: Props) {
               {countdown}
             </span>
             <span>Get to your spot</span>
-            <button className="btn" onClick={() => setPhase('setup')}>
+            <button
+              className="btn"
+              onClick={() => {
+                allowSleep()
+                setPhase('setup')
+              }}
+            >
               Cancel
             </button>
           </div>
@@ -453,7 +557,7 @@ export default function Capture({ source, onDone, onCancel }: Props) {
         <div className="sheet">
           <h2>{hoopFound ? 'Check the hoop box' : 'Put the box on the hoop'}</h2>
           <p>
-            Tap the hoop, then drag to fine-tune. The orange box should fit tightly around the <strong>rim and net</strong>
+            Tap the hoop, then drag to fine-tune. The coloured box should fit tightly around the <strong>rim and net</strong>
             , with its top edge on the rim.
           </p>
           <label className="slider">
@@ -473,6 +577,23 @@ export default function Capture({ source, onDone, onCancel }: Props) {
             </p>
           ))}
           {live && (
+            <label className="slider">
+              <span>Countdown</span>
+              <input
+                type="range"
+                min={COUNTDOWN_MIN}
+                max={COUNTDOWN_MAX}
+                step={1}
+                value={countdownSec}
+                onChange={(e) => chooseCountdown(Number(e.target.value))}
+              />
+              <output>{countdownSec} s</output>
+            </label>
+          )}
+          {live && !canKeepAwake && (
+            <p className="warn">This browser cannot keep the screen on. Set Auto-Lock to Never in your phone settings while you record.</p>
+          )}
+          {live && (
             <div className="chips" role="radiogroup" aria-label="Session length">
               {LIMITS.map((l) => (
                 <button key={l.label} role="radio" aria-checked={limit === l.sec} className={`chip ${limit === l.sec ? 'on' : ''}`} onClick={() => setLimit(l.sec)}>
@@ -486,12 +607,23 @@ export default function Capture({ source, onDone, onCancel }: Props) {
               Cancel
             </button>
             <button className="btn primary" onClick={start}>
-              {live ? `Start in ${COUNTDOWN_SEC} s` : 'Count makes'}
+              {live ? `Start in ${countdownSec} s` : 'Count makes'}
             </button>
           </div>
         </div>
       )}
     </div>
+  )
+}
+
+function FlipIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
+      <path d="M4 4v4h4" />
+      <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16" />
+      <path d="M20 20v-4h-4" />
+    </svg>
   )
 }
 
@@ -506,7 +638,7 @@ function drawHoop(g: CanvasRenderingContext2D, hoop: Box, dims: { w: number; h: 
     g.strokeRect(roi.x, roi.y, roi.w, roi.h)
     g.setLineDash([])
   }
-  g.strokeStyle = flash ? '#3dff8b' : '#ff7a1a'
+  g.strokeStyle = flash ? '#3dff8b' : currentTheme().accent
   g.lineWidth = flash ? lw * 3 : lw * 1.5
   g.strokeRect(hoop.x, hoop.y, hoop.w, hoop.h)
 }
