@@ -546,6 +546,47 @@ dd {
   border-color: var(--accent);
 }
 
+.card.testing {
+  border-style: dashed;
+}
+
+.preview {
+  /* always dark behind the card, whatever the colour scheme */
+  --text: #f4f5f7;
+  --muted: #d0d5dd;
+  --panel-2: #20242b;
+  --line: #4a515c;
+  color: var(--text);
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  background: rgba(0, 0, 0, 0.82);
+  backdrop-filter: blur(6px);
+  overscroll-behavior: contain;
+}
+
+.preview-img {
+  display: block;
+  /* the card is 4:5; leave room for the buttons underneath */
+  max-width: 100%;
+  max-height: calc(100dvh - 120px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.preview-actions {
+  width: min(100%, 420px);
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 10px;
+}
+
 .chips {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

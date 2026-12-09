@@ -3,7 +3,7 @@ import type { Make } from '../engine/types.ts'
 import { deleteSession, getSession, getVideo, putSession, type Session } from '../lib/db.ts'
 import { clock, dateLabel, fileStem, modeLabel, perMinute, videoExt } from '../lib/format.ts'
 import { ensureSeekable, makeHighlight } from '../lib/highlight.ts'
-import { shareOrDownload } from '../lib/share.ts'
+import { opensShareSheet, shareOrDownload } from '../lib/share.ts'
 import { renderStatCard } from '../lib/statCard.ts'
 
 interface Props {
@@ -41,6 +41,26 @@ export default function Summary({ id, video, onBack }: Props) {
     setUrl(u)
     return () => URL.revokeObjectURL(u)
   }, [blob])
+
+  // the stat card shown in the preview before sharing
+  const [card, setCard] = useState<Blob | null>(null)
+  const [cardUrl, setCardUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!card) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setCardUrl(null)
+      return
+    }
+    const u = URL.createObjectURL(card)
+    setCardUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [card])
+  useEffect(() => {
+    if (!card) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setCard(null)
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [card])
 
   if (missing) {
     return (
@@ -84,10 +104,20 @@ export default function Summary({ id, video, onBack }: Props) {
     }
   }
 
-  const shareCard = () =>
+  const previewCard = () =>
     guard('card', async () => {
-      const png = await renderStatCard(session)
-      await shareOrDownload([{ blob: png, filename: `${fileStem(session)}.png` }], `${session.makes.length} makes in ${clock(session.durationSec)} on Baller`)
+      setCard(await renderStatCard(session))
+    })
+
+  // the card is already drawn, so the share sheet opens straight from this tap
+  const sendCard = () =>
+    guard('send', async () => {
+      if (!card) return
+      const done = await shareOrDownload(
+        [{ blob: card, filename: `${fileStem(session)}.png` }],
+        `${session.makes.length} makes in ${clock(session.durationSec)} on Baller`,
+      )
+      if (done !== 'cancelled') setCard(null)
     })
 
   const shareClip = (m: Make, n: number) =>
@@ -105,11 +135,13 @@ export default function Summary({ id, video, onBack }: Props) {
       const withVideo = session.source === 'live' && blob !== null
       const items = [{ blob: json, filename: `${stem}.json` }]
       if (withVideo) items.push({ blob: blob!, filename: videoFile })
-      await shareOrDownload(items)
+      const done = await shareOrDownload(items)
+      if (done === 'cancelled') return
+      const where = done === 'shared' ? 'wherever you picked in the share sheet' : 'your downloads'
       setNote(
         withVideo
-          ? 'Saved the video and its label file. Keep them together in training/data/raw.'
-          : 'Saved the label file. Put it next to the video in training/data/raw.',
+          ? `Sent the video and its label file to ${where}. On the computer, keep them together in training/data/raw.`
+          : `Sent the label file to ${where}. On the computer, put it next to the video in training/data/raw.`,
       )
     })
 
@@ -141,10 +173,24 @@ export default function Summary({ id, video, onBack }: Props) {
             <dd>{perMinute(session)}</dd>
           </div>
         </dl>
-        <button className="btn primary big" onClick={shareCard} disabled={busy !== null}>
+        <button className="btn primary big" onClick={previewCard} disabled={busy !== null}>
           {busy === 'card' ? 'Making your card…' : 'Share stat card'}
         </button>
       </section>
+
+      {cardUrl && (
+        <div className="preview" role="dialog" aria-modal="true" aria-label="Stat card preview" onClick={() => setCard(null)}>
+          <img className="preview-img" src={cardUrl} alt={`Stat card: ${session.makes.length} makes`} onClick={(e) => e.stopPropagation()} />
+          <div className="preview-actions" onClick={(e) => e.stopPropagation()}>
+            <button className="btn ghost" onClick={() => setCard(null)}>
+              Close
+            </button>
+            <button className="btn primary" onClick={sendCard} disabled={busy !== null} autoFocus>
+              {opensShareSheet() ? 'Share' : 'Save image'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {note && <p className="note">{note}</p>}
       {session.interrupted && (

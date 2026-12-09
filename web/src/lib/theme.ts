@@ -1,3 +1,11 @@
+/**
+ * Shows the colour picker at the bottom of the home page. It is for trying
+ * schemes out during testing. To settle on one: move it to the top of THEMES
+ * and set this to false. Everyone then gets that scheme, including people who
+ * picked another one earlier.
+ */
+export const THEME_PICKER = true
+
 /** Colour schemes. The first one is the default; add a new one here and it shows up in the picker. */
 export interface Theme {
   id: string
@@ -53,6 +61,7 @@ function apply(t: Theme) {
 /** Call once at startup, before the first paint. */
 export function loadTheme() {
   let saved: string | null = null
+  if (!THEME_PICKER) return apply(THEMES[0])
   try {
     saved = localStorage.getItem(KEY)
   } catch {

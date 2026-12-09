@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { getDetector } from '../engine/detector.ts'
 import { listSessions, recoverDrafts, type Session } from '../lib/db.ts'
 import { clock, dateLabel, modeLabel } from '../lib/format.ts'
-import { currentTheme, setTheme, THEMES } from '../lib/theme.ts'
+import { currentTheme, setTheme, THEME_PICKER, THEMES } from '../lib/theme.ts'
 
 interface Props {
   onLive: () => void
@@ -114,27 +114,6 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
         </section>
       )}
 
-      <section className="card">
-        <h2>Colours</h2>
-        <div className="swatches" role="radiogroup" aria-label="Colour scheme">
-          {THEMES.map((t) => (
-            <button
-              key={t.id}
-              role="radio"
-              aria-checked={themeId === t.id}
-              className={`swatch ${themeId === t.id ? 'on' : ''}`}
-              onClick={() => {
-                setTheme(t.id)
-                setThemeId(t.id)
-              }}
-            >
-              <span className="swatch-dot" style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.accent} 50%)` }} />
-              {t.name}
-            </button>
-          ))}
-        </div>
-      </section>
-
       <section className="card steps">
         <h2>Set up in three steps</h2>
         <ol>
@@ -157,6 +136,30 @@ export default function Home({ onLive, onFile, onHistory, onOpen }: Props) {
           </li>
         </ol>
       </section>
+
+      {THEME_PICKER && (
+        <section className="card testing">
+          <h2>Colours</h2>
+          <p className="muted">Testing only: pick the colour scheme you like best.</p>
+          <div className="swatches" role="radiogroup" aria-label="Colour scheme">
+            {THEMES.map((t) => (
+              <button
+                key={t.id}
+                role="radio"
+                aria-checked={themeId === t.id}
+                className={`swatch ${themeId === t.id ? 'on' : ''}`}
+                onClick={() => {
+                  setTheme(t.id)
+                  setThemeId(t.id)
+                }}
+              >
+                <span className="swatch-dot" style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.accent} 50%)` }} />
+                {t.name}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </main>
   )
 }
