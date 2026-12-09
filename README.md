@@ -100,16 +100,16 @@ The full step-by-step is in [training/README.md](training/README.md). In short:
 
 ### Vercel (free Hobby plan)
 
-The repo is ready for Vercel: `vercel.json` at the root sets the install and
-build commands, the output folder (`web/dist`) and the two headers the app
-needs (`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`).
-Without those headers, phones without WebGPU run the model on a single CPU
-thread, which is much slower.
+The repo is ready for Vercel: `web/vercel.json` sets the install and build
+commands, the output folder and the two headers the app needs
+(`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`). Without
+those headers, phones without WebGPU run the model on a single CPU thread,
+which is much slower.
 
-1. Push the repo to GitHub (it can be private).
+1. Push the repo to GitHub.
 2. On vercel.com, sign up with GitHub, choose **Add New → Project**, and import
-   the repo. Leave **Root Directory** as the repo root and change nothing else:
-   `vercel.json` provides the settings.
+   the repo. Set **Root Directory** to `web` and change nothing else:
+   `web/vercel.json` provides the settings.
 3. Press **Deploy**. You get a `https://<name>.vercel.app` address that works
    on phones straight away.
 
